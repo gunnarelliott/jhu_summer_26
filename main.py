@@ -56,7 +56,7 @@ hf.plot_weekly_return_cdfs(
 
 # Now plot portfolio returns
 growthData = hf.plot_portfolio_growth(
-    marketData=marketData, portfolioWeights=portfolioWeights, initialInvestment=100.0
+    marketData=marketData, portfolioWeights=portfolioWeights, initialInvestment=1000000.0
 )
 
 # Calculate Betas
