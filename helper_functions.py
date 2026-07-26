@@ -1,42 +1,49 @@
-import pandas as pd
-import numpy as np
-import yfinance as yf
-
-from scipy.optimize import minimize
-import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import yfinance as yf
+from scipy.optimize import minimize
+
 
 def mute_color(color, amount):
     """
     Blend a color toward its grayscale equivalent.
     """
 
-    rgbColor = np.array(
-        mcolors.to_rgb(color)
-    )
+    rgbColor = np.array(mcolors.to_rgb(color))
 
-    grayValue = np.dot(
-        rgbColor,
-        np.array([0.299, 0.587, 0.114])
-    )
+    grayValue = np.dot(rgbColor, np.array([0.299, 0.587, 0.114]))
 
-    grayColor = np.array(
-        [grayValue, grayValue, grayValue]
-    )
+    grayColor = np.array([grayValue, grayValue, grayValue])
 
-    mutedColor = (
-        (1.0 - amount) * rgbColor
-        + amount * grayColor
-    )
+    mutedColor = (1.0 - amount) * rgbColor + amount * grayColor
 
     return tuple(mutedColor)
 
-def return_market_data(tickerSymbols, timeDuration):
+
+def _load_local_data(filename):
+    """
+    Load local stock data from a pickle file.
+    """
+    try:
+        data = pd.read_pickle(filename)
+        return data
+    except FileNotFoundError:
+        raise FileNotFoundError(f"Local data file '{filename}' not found.")
+
+
+def return_market_data(tickerSymbols, timeDuration, loadLocalFilename=None):
     """
     Get Ticker Returns
     """
-    # Get Ticker Data
-    mData = yf.download(tickerSymbols, period=timeDuration)
+
+    if loadLocalFilename is not None:
+        # Load local data from a pickle file
+        mData = _load_local_data(loadLocalFilename)
+    else:
+        # Get Ticker Data
+        mData = yf.download(tickerSymbols, period=timeDuration)
 
     # Calculate return series
     dates = mData.index
@@ -50,11 +57,13 @@ def return_market_data(tickerSymbols, timeDuration):
 
     return marketData
 
-def portfolio_variance(weights,covarianceMatrix):
+
+def portfolio_variance(weights, covarianceMatrix):
     """
     Calculate portfolio variance
     """
     return weights.T @ covarianceMatrix @ weights
+
 
 def optimize_target_return(expectedReturns, covarianceMatrix, targetReturn):
     """
@@ -65,16 +74,8 @@ def optimize_target_return(expectedReturns, covarianceMatrix, targetReturn):
     initialWeights = np.ones(numAssets) / numAssets
 
     constraints = [
-        {
-            "type": "eq",
-            "fun": lambda weights: np.sum(weights) - 1.0
-        },
-        {
-            "type": "eq",
-            "fun": lambda weights: (
-                weights @ expectedReturns - targetReturn
-            )
-        }
+        {"type": "eq", "fun": lambda weights: np.sum(weights) - 1.0},
+        {"type": "eq", "fun": lambda weights: weights @ expectedReturns - targetReturn},
     ]
 
     bounds = [(0.0, 1.0) for _ in range(numAssets)]
@@ -86,16 +87,15 @@ def optimize_target_return(expectedReturns, covarianceMatrix, targetReturn):
         method="SLSQP",
         bounds=bounds,
         constraints=constraints,
-        options={
-            "disp": False,
-            "maxiter": 1000,
-            "ftol": 1e-12
-        }
+        options={"disp": False, "maxiter": 1000, "ftol": 1e-12},
     )
 
     return result
 
-def calculate_efficient_frontier(returnData, riskFreeRate = 0.0, numPortfolios = 250, periodsPerYear = 252):
+
+def calculate_efficient_frontier(
+    returnData, riskFreeRate=0.0, numPortfolios=250, periodsPerYear=252
+):
     """
     Calculate the long-only mean-variance frontier.
 
@@ -147,11 +147,7 @@ def calculate_efficient_frontier(returnData, riskFreeRate = 0.0, numPortfolios =
     returnVector = expectedReturns.to_numpy()
     covarianceArray = covarianceMatrix.to_numpy()
 
-    targetReturns = np.linspace(
-        returnVector.min(),
-        returnVector.max(),
-        numPortfolios
-    )
+    targetReturns = np.linspace(returnVector.min(), returnVector.max(), numPortfolios)
 
     frontierRows = []
 
@@ -159,7 +155,7 @@ def calculate_efficient_frontier(returnData, riskFreeRate = 0.0, numPortfolios =
         result = optimize_target_return(
             expectedReturns=returnVector,
             covarianceMatrix=covarianceArray,
-            targetReturn=targetReturn
+            targetReturn=targetReturn,
         )
 
         if not result.success:
@@ -168,23 +164,18 @@ def calculate_efficient_frontier(returnData, riskFreeRate = 0.0, numPortfolios =
         weights = result.x
 
         portfolioReturn = float(weights @ returnVector)
-        portfolioVariance = portfolio_variance(
-            weights,
-            covarianceArray
-        )
+        portfolioVariance = portfolio_variance(weights, covarianceArray)
         portfolioVolatility = np.sqrt(portfolioVariance)
 
         if portfolioVolatility > 0:
-            sharpeRatio = (
-                portfolioReturn - riskFreeRate
-            ) / portfolioVolatility
+            sharpeRatio = (portfolioReturn - riskFreeRate) / portfolioVolatility
         else:
             sharpeRatio = np.nan
 
         row = {
             "Return": portfolioReturn,
             "Volatility": portfolioVolatility,
-            "SharpeRatio": sharpeRatio
+            "SharpeRatio": sharpeRatio,
         }
 
         for ticker, weight in zip(returnData.columns, weights):
@@ -195,30 +186,22 @@ def calculate_efficient_frontier(returnData, riskFreeRate = 0.0, numPortfolios =
     frontierData = pd.DataFrame(frontierRows)
 
     if frontierData.empty:
-        raise RuntimeError(
-            "No feasible portfolios were found by the optimizer."
-        )
+        raise RuntimeError("No feasible portfolios were found by the optimizer.")
 
     bestIndex = frontierData["SharpeRatio"].idxmax()
     optimalPortfolio = frontierData.loc[bestIndex].copy()
 
-    return (
-        frontierData,
-        optimalPortfolio,
-        expectedReturns,
-        covarianceMatrix
-    )
+    return (frontierData, optimalPortfolio, expectedReturns, covarianceMatrix)
 
-def plot_efficient_frontier(frontierData,optimalPortfolio, riskFreeRate = 0.0):
+
+def plot_efficient_frontier(frontierData, optimalPortfolio, riskFreeRate=0.0):
     """
     Plot the mean-variance frontier, maximum-Sharpe portfolio, and capital market line.
     """
     minimumVarianceIndex = frontierData["Volatility"].idxmin()
 
     # The efficient part begins at the global minimum-variance portfolio.
-    efficientFrontier = frontierData.loc[
-        minimumVarianceIndex:
-    ].copy()
+    efficientFrontier = frontierData.loc[minimumVarianceIndex:].copy()
 
     efficientFrontier = efficientFrontier.sort_values("Volatility")
 
@@ -228,16 +211,9 @@ def plot_efficient_frontier(frontierData,optimalPortfolio, riskFreeRate = 0.0):
 
     maximumVolatility = frontierData["Volatility"].max()
 
-    cmlVolatilities = np.linspace(
-        0.0,
-        maximumVolatility,
-        100
-    )
+    cmlVolatilities = np.linspace(0.0, maximumVolatility, 100)
 
-    cmlReturns = (
-        riskFreeRate
-        + optimalSharpe * cmlVolatilities
-    )
+    cmlReturns = riskFreeRate + optimalSharpe * cmlVolatilities
 
     plt.figure(figsize=(10, 7))
 
@@ -246,7 +222,7 @@ def plot_efficient_frontier(frontierData,optimalPortfolio, riskFreeRate = 0.0):
         frontierData["Volatility"],
         frontierData["Return"],
         s=15,
-        label="Minimum-variance boundary"
+        label="Minimum-variance boundary",
     )
 
     # Efficient portion of the boundary
@@ -254,7 +230,7 @@ def plot_efficient_frontier(frontierData,optimalPortfolio, riskFreeRate = 0.0):
         efficientFrontier["Volatility"],
         efficientFrontier["Return"],
         linewidth=2,
-        label="Efficient frontier"
+        label="Efficient frontier",
     )
 
     # Maximum-Sharpe portfolio
@@ -264,25 +240,14 @@ def plot_efficient_frontier(frontierData,optimalPortfolio, riskFreeRate = 0.0):
         s=120,
         marker="*",
         label="Maximum-Sharpe portfolio",
-        zorder=5
+        zorder=5,
     )
 
     # Capital market line
-    plt.plot(
-        cmlVolatilities,
-        cmlReturns,
-        linewidth=2,
-        label="Capital market line"
-    )
+    plt.plot(cmlVolatilities, cmlReturns, linewidth=2, label="Capital market line")
 
     # Risk-free asset
-    plt.scatter(
-        0.0,
-        riskFreeRate,
-        s=80,
-        label="Risk-free asset",
-        zorder=5
-    )
+    plt.scatter(0.0, riskFreeRate, s=80, label="Risk-free asset", zorder=5)
 
     plt.xlabel("Annualized Standard Deviation")
     plt.ylabel("Annualized Expected Return")
@@ -290,9 +255,10 @@ def plot_efficient_frontier(frontierData,optimalPortfolio, riskFreeRate = 0.0):
     plt.grid(True)
     plt.legend()
     plt.tight_layout()
-    plt.show(block = True)
+    plt.show(block=True)
 
-def plot_weekly_return_cdfs(marketData, portfolioWeights, grayAmount = 0.55):
+
+def plot_weekly_return_cdfs(marketData, portfolioWeights, grayAmount=0.55):
     """
     Plot empirical CDFs of weekly asset and portfolio returns.
     """
@@ -300,51 +266,29 @@ def plot_weekly_return_cdfs(marketData, portfolioWeights, grayAmount = 0.55):
     returnData = marketData.copy().dropna()
 
     # Compound daily returns into weekly returns
-    weeklyReturns = (
-        (1.0 + returnData)
-        .resample("W-FRI")
-        .prod()
-        - 1.0
-    ).dropna()
+    weeklyReturns = ((1.0 + returnData).resample("W-FRI").prod() - 1.0).dropna()
 
     # Match portfolio weights with ticker ordering
-    portfolioWeights = portfolioWeights.reindex(
-        weeklyReturns.columns
-    )
+    portfolioWeights = portfolioWeights.reindex(weeklyReturns.columns)
 
     # Constant-weight weekly portfolio returns
-    weeklyPortfolioReturns = (
-        weeklyReturns @ portfolioWeights
-    )
+    weeklyPortfolioReturns = weeklyReturns @ portfolioWeights
 
     plt.figure(figsize=(11, 7))
 
     baseColors = plt.cm.tab10.colors
 
     # Plot individual asset CDFs
-    for index, ticker in enumerate(
-        weeklyReturns.columns
-    ):
-        sortedReturns = np.sort(
-            weeklyReturns[ticker].to_numpy()
+    for index, ticker in enumerate(weeklyReturns.columns):
+        sortedReturns = np.sort(weeklyReturns[ticker].to_numpy())
+
+        cumulativeProbabilities = np.arange(1, len(sortedReturns) + 1) / len(
+            sortedReturns
         )
 
-        cumulativeProbabilities = (
-            np.arange(
-                1,
-                len(sortedReturns) + 1
-            )
-            / len(sortedReturns)
-        )
+        baseColor = baseColors[index % len(baseColors)]
 
-        baseColor = baseColors[
-            index % len(baseColors)
-        ]
-
-        mutedColor = mute_color(
-            baseColor,
-            grayAmount
-        )
+        mutedColor = mute_color(baseColor, grayAmount)
 
         plt.step(
             sortedReturns,
@@ -354,21 +298,15 @@ def plot_weekly_return_cdfs(marketData, portfolioWeights, grayAmount = 0.55):
             linewidth=1.4,
             alpha=0.80,
             label=ticker,
-            zorder=2
+            zorder=2,
         )
 
     # Calculate optimized portfolio empirical CDF
-    sortedPortfolioReturns = np.sort(
-        weeklyPortfolioReturns.to_numpy()
-    )
+    sortedPortfolioReturns = np.sort(weeklyPortfolioReturns.to_numpy())
 
-    portfolioCumulativeProbabilities = (
-        np.arange(
-            1,
-            len(sortedPortfolioReturns) + 1
-        )
-        / len(sortedPortfolioReturns)
-    )
+    portfolioCumulativeProbabilities = np.arange(
+        1, len(sortedPortfolioReturns) + 1
+    ) / len(sortedPortfolioReturns)
 
     # Emphasize the optimized portfolio
     plt.step(
@@ -379,31 +317,21 @@ def plot_weekly_return_cdfs(marketData, portfolioWeights, grayAmount = 0.55):
         linewidth=3.2,
         alpha=1.0,
         label="Optimized Portfolio",
-        zorder=10
+        zorder=10,
     )
 
-    plt.axvline(
-        x=0.0,
-        color="black",
-        linestyle="--",
-        linewidth=0.9,
-        alpha=0.45
-    )
+    plt.axvline(x=0.0, color="black", linestyle="--", linewidth=0.9, alpha=0.45)
 
     plt.xlabel("Weekly Return")
     plt.ylabel("Cumulative Probability")
-    plt.title(
-        "Empirical CDF of Weekly Returns"
-    )
+    plt.title("Empirical CDF of Weekly Returns")
 
-    plt.grid(
-        True,
-        alpha=0.25
-    )
+    plt.grid(True, alpha=0.25)
 
     plt.legend()
     plt.tight_layout()
     plt.show()
+
 
 def calculate_betas(marketData, benchmarkReturns, portfolioWeights):
     """
@@ -416,23 +344,18 @@ def calculate_betas(marketData, benchmarkReturns, portfolioWeights):
     combinedReturns = combinedReturns.dropna()
     benchmarkVariance = combinedReturns["Benchmark"].var()
 
-    betas = pd.Series(
-        index=marketData.columns,
-        dtype=float
-    )
+    betas = pd.Series(index=marketData.columns, dtype=float)
 
     # Calculate the beta of each individual stock
     for ticker in marketData.columns:
-        covariance = combinedReturns[
-            [ticker, "Benchmark"]
-        ].cov().loc[ticker, "Benchmark"]
+        covariance = (
+            combinedReturns[[ticker, "Benchmark"]].cov().loc[ticker, "Benchmark"]
+        )
 
         betas[ticker] = covariance / benchmarkVariance
 
     # Match the weights to the ticker ordering
-    portfolioWeights = portfolioWeights.reindex(
-        marketData.columns
-    )
+    portfolioWeights = portfolioWeights.reindex(marketData.columns)
 
     # Portfolio beta is the weighted average of asset betas
     portfolioBeta = portfolioWeights @ betas
@@ -441,7 +364,10 @@ def calculate_betas(marketData, benchmarkReturns, portfolioWeights):
 
     return betas
 
-def calculate_jensen_indices(marketData, benchmarkReturns, portfolioWeights, riskFreeRate = 0.0, periodsPerYear = 252):
+
+def calculate_jensen_indices(
+    marketData, benchmarkReturns, portfolioWeights, riskFreeRate=0.0, periodsPerYear=252
+):
     """
     Calculate the annualized Jensen index of each stock and the portfolio.
     """
@@ -452,78 +378,50 @@ def calculate_jensen_indices(marketData, benchmarkReturns, portfolioWeights, ris
     combinedReturns = combinedReturns.dropna()
 
     # Convert the annual risk-free rate to a periodic rate
-    periodicRiskFreeRate = (
-        (1.0 + riskFreeRate) ** (1.0 / periodsPerYear)
-        - 1.0
-    )
+    periodicRiskFreeRate = (1.0 + riskFreeRate) ** (1.0 / periodsPerYear) - 1.0
 
-    benchmarkExcessReturns = (
-        combinedReturns["Benchmark"]
-        - periodicRiskFreeRate
-    )
+    benchmarkExcessReturns = combinedReturns["Benchmark"] - periodicRiskFreeRate
 
     benchmarkVariance = benchmarkExcessReturns.var()
 
-    jensenIndices = pd.Series(
-        index=marketData.columns,
-        dtype=float
-    )
+    jensenIndices = pd.Series(index=marketData.columns, dtype=float)
 
     # Calculate Jensen index for each stock
     for ticker in marketData.columns:
-        stockExcessReturns = (
-            combinedReturns[ticker]
-            - periodicRiskFreeRate
-        )
+        stockExcessReturns = combinedReturns[ticker] - periodicRiskFreeRate
 
-        beta = (
-            stockExcessReturns.cov(benchmarkExcessReturns)
-            / benchmarkVariance
-        )
+        beta = stockExcessReturns.cov(benchmarkExcessReturns) / benchmarkVariance
 
         periodicJensenIndex = (
-            stockExcessReturns.mean()
-            - beta * benchmarkExcessReturns.mean()
+            stockExcessReturns.mean() - beta * benchmarkExcessReturns.mean()
         )
 
-        jensenIndices[ticker] = (
-            periodicJensenIndex * periodsPerYear
-        )
+        jensenIndices[ticker] = periodicJensenIndex * periodsPerYear
 
     # Match portfolio weights to the ticker order
-    portfolioWeights = portfolioWeights.reindex(
-        marketData.columns
-    )
+    portfolioWeights = portfolioWeights.reindex(marketData.columns)
 
     # Calculate the portfolio return series
-    portfolioReturns = (
-        combinedReturns[marketData.columns]
-        @ portfolioWeights
-    )
+    portfolioReturns = combinedReturns[marketData.columns] @ portfolioWeights
 
-    portfolioExcessReturns = (
-        portfolioReturns
-        - periodicRiskFreeRate
-    )
+    portfolioExcessReturns = portfolioReturns - periodicRiskFreeRate
 
     portfolioBeta = (
-        portfolioExcessReturns.cov(benchmarkExcessReturns)
-        / benchmarkVariance
+        portfolioExcessReturns.cov(benchmarkExcessReturns) / benchmarkVariance
     )
 
     periodicPortfolioJensenIndex = (
-        portfolioExcessReturns.mean()
-        - portfolioBeta * benchmarkExcessReturns.mean()
+        portfolioExcessReturns.mean() - portfolioBeta * benchmarkExcessReturns.mean()
     )
 
-    jensenIndices["Portfolio"] = (
-        periodicPortfolioJensenIndex
-        * periodsPerYear
-    )
+    jensenIndices["Portfolio"] = periodicPortfolioJensenIndex * periodsPerYear
 
     return jensenIndices
 
-def calculate_sharpe_ratios(marketData, portfolioWeights, riskFreeRate = 0.0, periodsPerYear = 252):
+
+def calculate_sharpe_ratios(
+    marketData, portfolioWeights, riskFreeRate=0.0, periodsPerYear=252
+):
     """
     Calculate annualized Sharpe ratios for each stock and the portfolio.
     """
@@ -531,58 +429,34 @@ def calculate_sharpe_ratios(marketData, portfolioWeights, riskFreeRate = 0.0, pe
     returnData = marketData.dropna()
 
     # Convert annual risk-free rate to a periodic rate
-    periodicRiskFreeRate = (
-        (1.0 + riskFreeRate) ** (1.0 / periodsPerYear)
-        - 1.0
-    )
+    periodicRiskFreeRate = (1.0 + riskFreeRate) ** (1.0 / periodsPerYear) - 1.0
 
-    sharpeRatios = pd.Series(
-        index=returnData.columns,
-        dtype=float
-    )
+    sharpeRatios = pd.Series(index=returnData.columns, dtype=float)
 
     # Calculate the Sharpe ratio for each stock
     for ticker in returnData.columns:
-        excessReturns = (
-            returnData[ticker]
-            - periodicRiskFreeRate
-        )
+        excessReturns = returnData[ticker] - periodicRiskFreeRate
 
         if excessReturns.std() == 0:
-            raise ValueError(
-                f"{ticker} has zero return volatility."
-            )
+            raise ValueError(f"{ticker} has zero return volatility.")
 
         sharpeRatios[ticker] = (
-            excessReturns.mean()
-            / excessReturns.std()
-            * np.sqrt(periodsPerYear)
+            excessReturns.mean() / excessReturns.std() * np.sqrt(periodsPerYear)
         )
 
     # Align portfolio weights with the return columns
-    portfolioWeights = portfolioWeights.reindex(
-        returnData.columns
-    )
+    portfolioWeights = portfolioWeights.reindex(returnData.columns)
 
     if portfolioWeights.isna().any():
-        raise ValueError(
-            "Portfolio weights are missing for one or more tickers."
-        )
+        raise ValueError("Portfolio weights are missing for one or more tickers.")
 
     # Calculate the portfolio return series
-    portfolioReturns = (
-        returnData @ portfolioWeights
-    )
+    portfolioReturns = returnData @ portfolioWeights
 
-    portfolioExcessReturns = (
-        portfolioReturns
-        - periodicRiskFreeRate
-    )
+    portfolioExcessReturns = portfolioReturns - periodicRiskFreeRate
 
     if portfolioExcessReturns.std() == 0:
-        raise ValueError(
-            "The portfolio has zero return volatility."
-        )
+        raise ValueError("The portfolio has zero return volatility.")
 
     sharpeRatios["Portfolio"] = (
         portfolioExcessReturns.mean()
@@ -592,7 +466,10 @@ def calculate_sharpe_ratios(marketData, portfolioWeights, riskFreeRate = 0.0, pe
 
     return sharpeRatios
 
-def plot_portfolio_growth(marketData, portfolioWeights ,initialInvestment = 100.0,grayAmount = 0.55):
+
+def plot_portfolio_growth(
+    marketData, portfolioWeights, initialInvestment=100.0, grayAmount=0.55
+):
     """
     Plot normalized growth of each stock and the optimized portfolio.
     """
@@ -600,38 +477,20 @@ def plot_portfolio_growth(marketData, portfolioWeights ,initialInvestment = 100.
     returnData = marketData.copy().dropna()
 
     # Align portfolio weights with the marketData columns
-    portfolioWeights = portfolioWeights.reindex(
-        returnData.columns
-    )
+    portfolioWeights = portfolioWeights.reindex(returnData.columns)
 
     # Calculate growth of a 100% investment in each stock
-    assetGrowth = (
-        (1.0 + returnData).cumprod()
-        * initialInvestment
-    )
+    assetGrowth = (1.0 + returnData).cumprod() * initialInvestment
 
     # Normalize each asset to begin at the initial investment
-    assetGrowth = (
-        assetGrowth
-        / assetGrowth.iloc[0]
-        * initialInvestment
-    )
+    assetGrowth = assetGrowth / assetGrowth.iloc[0] * initialInvestment
 
     # Calculate constant-weight optimized portfolio returns
-    portfolioReturns = (
-        returnData @ portfolioWeights
-    )
+    portfolioReturns = returnData @ portfolioWeights
 
-    optimizedGrowth = (
-        (1.0 + portfolioReturns).cumprod()
-        * initialInvestment
-    )
+    optimizedGrowth = (1.0 + portfolioReturns).cumprod() * initialInvestment
 
-    optimizedGrowth = (
-        optimizedGrowth
-        / optimizedGrowth.iloc[0]
-        * initialInvestment
-    )
+    optimizedGrowth = optimizedGrowth / optimizedGrowth.iloc[0] * initialInvestment
 
     growthData = assetGrowth.copy()
     growthData["Optimized Portfolio"] = optimizedGrowth
@@ -640,14 +499,9 @@ def plot_portfolio_growth(marketData, portfolioWeights ,initialInvestment = 100.
     baseColors = plt.cm.tab10.colors
 
     for index, ticker in enumerate(returnData.columns):
-        baseColor = baseColors[
-            index % len(baseColors)
-        ]
+        baseColor = baseColors[index % len(baseColors)]
 
-        mutedColor = mute_color(
-            baseColor,
-            grayAmount
-        )
+        mutedColor = mute_color(baseColor, grayAmount)
 
         plt.plot(
             assetGrowth.index,
@@ -656,7 +510,7 @@ def plot_portfolio_growth(marketData, portfolioWeights ,initialInvestment = 100.
             linewidth=1.4,
             alpha=0.80,
             label=f"{ticker} (100%)",
-            zorder=2
+            zorder=2,
         )
 
     # Emphasize the optimized portfolio
@@ -667,28 +521,20 @@ def plot_portfolio_growth(marketData, portfolioWeights ,initialInvestment = 100.
         linewidth=3.2,
         alpha=1.0,
         label="Optimized Portfolio",
-        zorder=10
+        zorder=10,
     )
 
     plt.axhline(
-        y=initialInvestment,
-        color="black",
-        linestyle="--",
-        linewidth=0.8,
-        alpha=0.4
+        y=initialInvestment, color="black", linestyle="--", linewidth=0.8, alpha=0.4
     )
 
     plt.xlabel("Date")
     plt.ylabel("Portfolio Value")
     plt.title(
-        "Portfolio Growth Over Time "
-        f"(Initial Investment = {initialInvestment:,.0f})"
+        f"Portfolio Growth Over Time (Initial Investment = {initialInvestment:,.0f})"
     )
 
-    plt.grid(
-        True,
-        alpha=0.25
-    )
+    plt.grid(True, alpha=0.25)
 
     plt.legend()
     plt.tight_layout()
@@ -696,7 +542,15 @@ def plot_portfolio_growth(marketData, portfolioWeights ,initialInvestment = 100.
 
     return growthData
 
-def plot_rolling_monthly_var(marketData,portfolioWeights,confidenceLevel = 0.95,estimationWindowDays = 252,horizonDays = 21,grayAmount = 0.55):
+
+def plot_rolling_monthly_var(
+    marketData,
+    portfolioWeights,
+    confidenceLevel=0.95,
+    estimationWindowDays=252,
+    horizonDays=21,
+    grayAmount=0.55,
+):
     """
     Plot rolling historical monthly VaR for each stock and the portfolio.
     """
@@ -704,74 +558,37 @@ def plot_rolling_monthly_var(marketData,portfolioWeights,confidenceLevel = 0.95,
     returnData = marketData.copy().dropna()
 
     # Align weights with the ticker ordering
-    portfolioWeights = portfolioWeights.reindex(
-        returnData.columns
-    )
+    portfolioWeights = portfolioWeights.reindex(returnData.columns)
 
     if portfolioWeights.isna().any():
-        missingTickers = portfolioWeights[
-            portfolioWeights.isna()
-        ].index.tolist()
+        missingTickers = portfolioWeights[portfolioWeights.isna()].index.tolist()
 
-        raise ValueError(
-            f"Portfolio weights are missing for: {missingTickers}"
-        )
+        raise ValueError(f"Portfolio weights are missing for: {missingTickers}")
 
-    if not np.isclose(
-        portfolioWeights.sum(),
-        1.0
-    ):
-        raise ValueError(
-            "Portfolio weights must sum to 1.0."
-        )
+    if not np.isclose(portfolioWeights.sum(), 1.0):
+        raise ValueError("Portfolio weights must sum to 1.0.")
 
     # Daily returns of the constant-weight optimized portfolio
-    portfolioReturns = (
-        returnData @ portfolioWeights
-    )
+    portfolioReturns = returnData @ portfolioWeights
 
     # Combine individual stock and portfolio returns
     combinedReturns = returnData.copy()
-    combinedReturns["Optimized Portfolio"] = (
-        portfolioReturns
-    )
+    combinedReturns["Optimized Portfolio"] = portfolioReturns
 
     # Calculate overlapping monthly returns
-    monthlyReturns = (
-        (1.0 + combinedReturns)
-        .rolling(
-            window=horizonDays,
-            min_periods=horizonDays
-        )
-        .apply(
-            np.prod,
-            raw=True
-        )
-        - 1.0
-    )
+    monthlyReturns = (1.0 + combinedReturns).rolling(
+        window=horizonDays, min_periods=horizonDays
+    ).apply(np.prod, raw=True) - 1.0
 
     # Historical VaR is the negative lower-tail return quantile
-    rollingVaR = (
-        -monthlyReturns
-        .rolling(
-            window=estimationWindowDays,
-            min_periods=estimationWindowDays
-        )
-        .quantile(
-            1.0 - confidenceLevel
-        )
-    )
+    rollingVaR = -monthlyReturns.rolling(
+        window=estimationWindowDays, min_periods=estimationWindowDays
+    ).quantile(1.0 - confidenceLevel)
 
-    rollingVaR = rollingVaR.dropna(
-        how="all"
-    )
+    rollingVaR = rollingVaR.dropna(how="all")
 
     if rollingVaR.empty:
-        requiredObservations = (
-            horizonDays
-            + estimationWindowDays
-            - 1
-        )
+        requiredObservations = horizonDays + estimationWindowDays - 1
 
         raise ValueError(
             "Not enough return observations to calculate rolling VaR. "
@@ -783,17 +600,10 @@ def plot_rolling_monthly_var(marketData,portfolioWeights,confidenceLevel = 0.95,
     baseColors = plt.cm.tab10.colors
 
     # Plot individual stock VaRs using muted colors
-    for index, ticker in enumerate(
-        returnData.columns
-    ):
-        baseColor = baseColors[
-            index % len(baseColors)
-        ]
+    for index, ticker in enumerate(returnData.columns):
+        baseColor = baseColors[index % len(baseColors)]
 
-        mutedColor = mute_color(
-            baseColor,
-            grayAmount
-        )
+        mutedColor = mute_color(baseColor, grayAmount)
 
         plt.plot(
             rollingVaR.index,
@@ -802,7 +612,7 @@ def plot_rolling_monthly_var(marketData,portfolioWeights,confidenceLevel = 0.95,
             linewidth=1.4,
             alpha=0.80,
             label=ticker,
-            zorder=2
+            zorder=2,
         )
 
     # Plot optimized portfolio VaR prominently
@@ -813,29 +623,17 @@ def plot_rolling_monthly_var(marketData,portfolioWeights,confidenceLevel = 0.95,
         linewidth=3.2,
         alpha=1.0,
         label="Optimized Portfolio",
-        zorder=10
+        zorder=10,
     )
 
-    plt.axhline(
-        y=0.0,
-        color="black",
-        linestyle="--",
-        linewidth=0.8,
-        alpha=0.40
-    )
+    plt.axhline(y=0.0, color="black", linestyle="--", linewidth=0.8, alpha=0.40)
 
     plt.xlabel("Date")
     plt.ylabel("Monthly VaR (%)")
 
-    plt.title(
-        f"Rolling {confidenceLevel:.0%} "
-        f"One-Month Historical VaR"
-    )
+    plt.title(f"Rolling {confidenceLevel:.0%} One-Month Historical VaR")
 
-    plt.grid(
-        True,
-        alpha=0.25
-    )
+    plt.grid(True, alpha=0.25)
 
     plt.legend()
     plt.tight_layout()
